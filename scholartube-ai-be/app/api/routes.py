@@ -180,9 +180,10 @@ def update_user_role(
     user = _require_user(db, user_id)
     if user.id == admin.id and payload.role != "admin":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Admins cannot remove their own admin role.")
-    user.role = payload.role
-    user.token_version += 1  # make the user sign in again with the new role
-    db.commit()
+    if user.role != payload.role:
+        user.role = payload.role
+        user.token_version += 1  # tokens carry the role, so the user signs in again
+        db.commit()
     db.refresh(user)
     return user
 
