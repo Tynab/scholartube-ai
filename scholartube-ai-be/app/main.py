@@ -8,8 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import router
 from app.core.config import get_settings
-from app.db.base import Base
-from app.db.migrations import ensure_runtime_schema
+from app.db.migrate import upgrade_database
 from app.db.session import engine
 from app.services.seed import seed_demo_data
 
@@ -19,9 +18,10 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     settings.validate_runtime()
-    Base.metadata.create_all(bind=engine)
-    ensure_runtime_schema(engine)
-    seed_demo_data()
+    if settings.db_auto_migrate:
+        upgrade_database(engine)
+    if settings.should_seed_demo_data:
+        seed_demo_data()
     yield
 
 

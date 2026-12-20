@@ -7,7 +7,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.core.config import Settings
-from app.services.auth import create_access_token, decode_access_token, hash_password, verify_password
+from app.services.auth import create_access_token, decode_access_token, hash_password, password_needs_rehash, verify_password
 
 
 def _settings(**overrides: object) -> Settings:
@@ -16,8 +16,8 @@ def _settings(**overrides: object) -> Settings:
     return Settings(**values)
 
 
-def _user() -> SimpleNamespace:
-    return SimpleNamespace(id="user-1", email="a@example.com", role="student")
+def _user(token_version: int = 0) -> SimpleNamespace:
+    return SimpleNamespace(id="user-1", email="a@example.com", role="student", token_version=token_version)
 
 
 def test_password_hash_round_trip() -> None:
@@ -25,6 +25,13 @@ def test_password_hash_round_trip() -> None:
     assert hashed.startswith("pbkdf2_sha256$")
     assert verify_password("Correct horse 1", hashed)
     assert not verify_password("wrong password", hashed)
+
+
+def test_old_hashes_still_verify_and_need_rehash() -> None:
+    old = hash_password("legacy-password", iterations=240_000)
+    assert verify_password("legacy-password", old)
+    assert password_needs_rehash(old)
+    assert not password_needs_rehash(hash_password("new-password"))
 
 
 def test_password_hash_uses_random_salt() -> None:
@@ -41,6 +48,8 @@ def test_token_round_trip() -> None:
     payload = decode_access_token(create_access_token(_user(), settings), settings)
     assert payload["sub"] == "user-1"
     assert payload["role"] == "student"
+    assert payload["ver"] == 0
+    assert "email" not in payload
 
 
 def test_token_signed_with_other_key_is_rejected() -> None:

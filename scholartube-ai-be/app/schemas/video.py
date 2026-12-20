@@ -14,6 +14,9 @@ AIProvider = Literal["groq", "openai"]
 class HealthRead(BaseModel):
     status: str
     app_name: str
+
+
+class SystemStatusRead(BaseModel):
     environment: str
     database: str
     ai_provider: str
