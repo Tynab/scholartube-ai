@@ -20,10 +20,10 @@ class User(Base):
     avatar_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
-    courses: Mapped[list["Course"]] = relationship(back_populates="instructor")
-    enrollments: Mapped[list["Enrollment"]] = relationship(back_populates="user", cascade="all, delete-orphan")
-    lesson_progress: Mapped[list["LessonProgress"]] = relationship(back_populates="user", cascade="all, delete-orphan")
-    reviews: Mapped[list["Review"]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    courses: Mapped[list[Course]] = relationship(back_populates="instructor")
+    enrollments: Mapped[list[Enrollment]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    lesson_progress: Mapped[list[LessonProgress]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    reviews: Mapped[list[Review]] = relationship(back_populates="user", cascade="all, delete-orphan")
 
 
 class Course(Base):
@@ -52,13 +52,13 @@ class Course(Base):
     )
 
     instructor: Mapped[User] = relationship(back_populates="courses")
-    sections: Mapped[list["CourseSection"]] = relationship(
+    sections: Mapped[list[CourseSection]] = relationship(
         back_populates="course",
         cascade="all, delete-orphan",
         order_by="CourseSection.position",
     )
-    enrollments: Mapped[list["Enrollment"]] = relationship(back_populates="course", cascade="all, delete-orphan")
-    reviews: Mapped[list["Review"]] = relationship(back_populates="course", cascade="all, delete-orphan")
+    enrollments: Mapped[list[Enrollment]] = relationship(back_populates="course", cascade="all, delete-orphan")
+    reviews: Mapped[list[Review]] = relationship(back_populates="course", cascade="all, delete-orphan")
 
 
 class CourseSection(Base):
@@ -70,7 +70,7 @@ class CourseSection(Base):
     position: Mapped[int] = mapped_column(Integer, nullable=False)
 
     course: Mapped[Course] = relationship(back_populates="sections")
-    lessons: Mapped[list["Lesson"]] = relationship(
+    lessons: Mapped[list[Lesson]] = relationship(
         back_populates="section",
         cascade="all, delete-orphan",
         order_by="Lesson.position",
@@ -93,7 +93,7 @@ class Lesson(Base):
 
     section: Mapped[CourseSection] = relationship(back_populates="lessons")
     video: Mapped[Video] = relationship()
-    progress: Mapped[list["LessonProgress"]] = relationship(back_populates="lesson", cascade="all, delete-orphan")
+    progress: Mapped[list[LessonProgress]] = relationship(back_populates="lesson", cascade="all, delete-orphan")
 
 
 class Enrollment(Base):

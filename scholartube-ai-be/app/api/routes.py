@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import delete, func, select
@@ -35,8 +35,8 @@ from app.schemas.video import (
     VideoDetailRead,
     VideoRead,
 )
-from app.services.summarizer import LLMNotConfiguredError, generate_study_artifact, summarize_transcript
 from app.services.auth import create_access_token, get_current_user, hash_password, verify_password
+from app.services.summarizer import LLMNotConfiguredError, LLMRequestError, generate_study_artifact, summarize_transcript
 from app.services.youtube import load_transcript, normalize_youtube_url
 
 router = APIRouter()
@@ -53,12 +53,19 @@ def health(settings: Settings = Depends(get_settings)) -> dict:
 
 
 @router.get("/videos", response_model=list[VideoRead])
-def list_videos(db: Session = Depends(get_db)) -> list[Video]:
+def list_videos(
+    db: Session = Depends(get_db),
+    _current_user: User = Depends(get_current_user),
+) -> list[Video]:
     return list(db.scalars(select(Video).order_by(Video.created_at.desc())).all())
 
 
 @router.get("/videos/{video_id}", response_model=VideoDetailRead)
-def get_video(video_id: str, db: Session = Depends(get_db)) -> Video:
+def get_video(
+    video_id: str,
+    db: Session = Depends(get_db),
+    _current_user: User = Depends(get_current_user),
+) -> Video:
     video = db.scalar(_video_detail_query(video_id))
     if not video:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video not found.")
@@ -201,7 +208,7 @@ def update_progress(
 
     progress.progress_percent = 100 if payload.completed else payload.progress_percent
     progress.status = "completed" if payload.completed or payload.progress_percent >= 100 else "in_progress"
-    progress.completed_at = datetime.utcnow() if progress.status == "completed" else None
+    progress.completed_at = datetime.now(UTC) if progress.status == "completed" else None
 
     course = lesson.section.course
     enrollment = _ensure_enrollment(db, user_id=payload.user_id, course_id=course.id)
@@ -272,6 +279,8 @@ def create_lesson_summary(
         )
     except LLMNotConfiguredError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except LLMRequestError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
     summary = Summary(
         video_id=lesson.video_id,
@@ -307,6 +316,8 @@ def create_lesson_artifact(
         )
     except LLMNotConfiguredError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except LLMRequestError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
     artifact = StudyArtifact(
         video_id=lesson.video_id,
@@ -322,7 +333,11 @@ def create_lesson_artifact(
 
 
 @router.post("/transcripts", response_model=VideoDetailRead, status_code=status.HTTP_201_CREATED)
-def create_transcript(payload: TranscriptLoadCreate, db: Session = Depends(get_db)) -> Video:
+def create_transcript(
+    payload: TranscriptLoadCreate,
+    db: Session = Depends(get_db),
+    _current_user: User = Depends(get_current_user),
+) -> Video:
     return _load_or_refresh_transcript(
         db=db,
         youtube_url=payload.youtube_url,
@@ -337,6 +352,7 @@ def create_summary(
     payload: SummaryCreate,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
+    _current_user: User = Depends(get_current_user),
 ) -> Summary:
     video = _resolve_video_from_payload(db=db, video_id=payload.video_id, youtube_url=payload.youtube_url, chunk_size_seconds=payload.chunk_size_seconds)
     if not video.chunks:
@@ -354,6 +370,8 @@ def create_summary(
         )
     except LLMNotConfiguredError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except LLMRequestError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
     summary = Summary(
         video_id=video.id,
@@ -373,6 +391,7 @@ def create_study_artifact(
     payload: StudyArtifactCreate,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
+    _current_user: User = Depends(get_current_user),
 ) -> StudyArtifact:
     video = _resolve_video_from_payload(db=db, video_id=payload.video_id, youtube_url=payload.youtube_url, chunk_size_seconds=payload.chunk_size_seconds)
     if not video.chunks:
@@ -390,6 +409,8 @@ def create_study_artifact(
         )
     except LLMNotConfiguredError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except LLMRequestError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
     artifact = StudyArtifact(
         video_id=video.id,

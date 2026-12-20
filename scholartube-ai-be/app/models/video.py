@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, JSON, String, Text, func
+from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base
@@ -30,17 +30,17 @@ class Video(Base):
         onupdate=func.now(),
     )
 
-    chunks: Mapped[list["TranscriptChunk"]] = relationship(
+    chunks: Mapped[list[TranscriptChunk]] = relationship(
         back_populates="video",
         cascade="all, delete-orphan",
         order_by="TranscriptChunk.chunk_index",
     )
-    summaries: Mapped[list["Summary"]] = relationship(
+    summaries: Mapped[list[Summary]] = relationship(
         back_populates="video",
         cascade="all, delete-orphan",
         order_by="Summary.created_at.desc()",
     )
-    study_artifacts: Mapped[list["StudyArtifact"]] = relationship(
+    study_artifacts: Mapped[list[StudyArtifact]] = relationship(
         back_populates="video",
         cascade="all, delete-orphan",
         order_by="StudyArtifact.created_at.desc()",
