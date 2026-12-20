@@ -496,7 +496,7 @@ def _run_ai(call: Callable[[], T]) -> T:
     except LLMNotConfiguredError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except LLMModelNotAllowedError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     except LLMRequestError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
@@ -546,10 +546,10 @@ def _resolve_video_from_payload(
                 chunk_size_seconds=chunk_size_seconds,
             )
     else:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Provide either video_id or youtube_url.")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Provide either video_id or youtube_url.")
 
     if not video.chunks:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Video has no transcript chunks.")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Video has no transcript chunks.")
     return video
 
 
@@ -557,7 +557,7 @@ def _normalized_url_or_422(youtube_url: str) -> str:
     try:
         return normalize_youtube_url(youtube_url)
     except InvalidYouTubeUrlError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
 
 def _load_or_refresh_transcript(
@@ -578,7 +578,7 @@ def _load_or_refresh_transcript(
             proxy_url=settings.youtube_proxy_url,
         )
     except (InvalidYouTubeUrlError, TranscriptUnavailableError) as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
     video = db.scalar(select(Video).where(Video.source_url == loaded.source_url))
     if video:
@@ -762,5 +762,5 @@ def _ensure_lesson_transcript(*, db: Session, lesson_id: str, chunk_size_seconds
     db.expire_all()
     refreshed_lesson = db.scalar(_lesson_detail_query(lesson_id))
     if not refreshed_lesson or not refreshed_lesson.video.chunks:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Lesson transcript could not be loaded.")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Lesson transcript could not be loaded.")
     return refreshed_lesson
