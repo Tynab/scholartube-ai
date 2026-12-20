@@ -31,19 +31,19 @@ Requirements: Node.js 20.9+ and Python 3.11+.
    ```bash
    cd scholartube-ai-fe
    npm install
-   cp .env.example .env.local
+   cp .env.example .env.local   # NEXT_PUBLIC_DEMO_MODE=true shows the demo accounts
    npm run dev
    ```
 
 3. Open http://localhost:3000 and sign in with a demo account, for example `student@scholartube.edu` / `Demo@12345`.
 
-Without a PostgreSQL configuration the backend uses a local SQLite file and seeds demo data on first start.
+Without a PostgreSQL configuration the backend uses a local SQLite file, applies migrations and, in development, seeds demo data on first start.
 
 ## Checks
 
 CI runs on every pull request and on `main`:
 
-- Frontend: `npm run lint`, `npm run typecheck`, `npm run build`
-- Backend: `ruff check .`, `pytest`
+- Frontend: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`
+- Backend: `ruff check .`, `pytest` on SQLite and PostgreSQL, and a dry run of the PostgreSQL migrations
 
 Run them locally from each folder before opening a pull request. See each folder's README for details.

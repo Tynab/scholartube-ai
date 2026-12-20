@@ -20,8 +20,8 @@ jobs:
       run:
         working-directory: scholartube-ai-fe
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -29,17 +29,38 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
+      - run: npm test
       - run: npm run build
 
   backend:
-    name: Backend (scholartube-ai-be)
+    name: Backend (scholartube-ai-be, ${{ matrix.database }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [sqlite, postgres]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: scholartube
+          POSTGRES_PASSWORD: scholartube
+          POSTGRES_DB: scholartube_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U scholartube"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         working-directory: scholartube-ai-be
+    env:
+      TEST_DATABASE_URL: ${{ matrix.database == 'postgres' && 'postgresql+psycopg://scholartube:scholartube@localhost:5432/scholartube_test' || '' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -48,5 +69,10 @@ jobs:
             scholartube-ai-be/requirements-dev.txt
       - run: pip install -r requirements-dev.txt
       - run: ruff check .
-      - run: python -c "import app.services.summarizer, app.services.youtube, langchain_groq, langchain_openai, langchain_community.document_loaders"
+      - name: Import AI and transcript integrations
+        run: python -c "import app.main, langchain_groq, langchain_openai, youtube_transcript_api.proxies"
+      - name: Render PostgreSQL migration SQL
+        run: alembic upgrade head --sql > /dev/null
+        env:
+          DATABASE_URL: postgresql+psycopg://user:pass@localhost:5432/db
       - run: pytest

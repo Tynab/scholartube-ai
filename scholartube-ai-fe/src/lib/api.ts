@@ -6,6 +6,7 @@ import type {
   CourseListRead,
   EnrollmentRead,
   HealthRead,
+  Language,
   LessonArtifactPayload,
   LessonStudyStateRead,
   LessonSummaryPayload,
@@ -14,8 +15,10 @@ import type {
   StudyArtifactRead,
   SummaryPayload,
   SummaryRead,
+  SystemStatusRead,
   TranscriptLoadPayload,
   UserRead,
+  UserRole,
   VideoDetailRead,
   VideoRead,
 } from "@/types/api";
@@ -73,7 +76,7 @@ async function readErrorMessage(response: Response): Promise<string> {
 }
 
 /** FastAPI returns `detail` as a string, or as a list of validation errors. */
-function formatDetail(detail: unknown): string | null {
+export function formatDetail(detail: unknown): string | null {
   if (typeof detail === "string") return detail;
   if (Array.isArray(detail)) {
     const messages = detail
@@ -100,6 +103,15 @@ export function register(payload: AuthRegisterPayload): Promise<AuthTokenRead> {
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export function getSystemStatus(token: string): Promise<SystemStatusRead> {
+  return request<SystemStatusRead>("/system/status", { cache: "no-store" }, token);
+}
+
+/** Signs the user out on every device: all earlier tokens stop working. */
+export function logout(token: string): Promise<void> {
+  return request<void>("/auth/logout", { method: "POST" }, token);
 }
 
 export function getMe(token: string): Promise<UserRead> {
@@ -135,8 +147,15 @@ export function createStudyArtifact(payload: StudyArtifactPayload, token: string
   }, token);
 }
 
-export function getDemoUsers(token?: string): Promise<UserRead[]> {
-  return request<UserRead[]>("/marketplace/users", { cache: "no-store" }, token);
+export function listUsers(token: string): Promise<UserRead[]> {
+  return request<UserRead[]>("/admin/users", { cache: "no-store" }, token);
+}
+
+export function updateUserRole(userId: string, role: UserRole, token: string): Promise<UserRead> {
+  return request<UserRead>(`/admin/users/${encodeURIComponent(userId)}/role`, {
+    method: "POST",
+    body: JSON.stringify({ role }),
+  }, token);
 }
 
 export function getCourses(userId?: string, category?: string, query?: string, token?: string): Promise<CourseListRead[]> {
@@ -167,8 +186,9 @@ export function updateLessonProgress(userId: string, lessonId: string, token?: s
   }, token);
 }
 
-export function getLessonStudyState(lessonId: string, token?: string): Promise<LessonStudyStateRead> {
-  return request<LessonStudyStateRead>(`/marketplace/lessons/${encodeURIComponent(lessonId)}/study-state`, { cache: "no-store" }, token);
+export function getLessonStudyState(lessonId: string, token: string, language: Language = "vi"): Promise<LessonStudyStateRead> {
+  const query = `?language=${encodeURIComponent(language)}`;
+  return request<LessonStudyStateRead>(`/marketplace/lessons/${encodeURIComponent(lessonId)}/study-state${query}`, { cache: "no-store" }, token);
 }
 
 export function createLessonSummary(lessonId: string, payload: LessonSummaryPayload, token?: string): Promise<SummaryRead> {
