@@ -32,6 +32,7 @@ import {
   getHealth,
   getLessonStudyState,
   getMe,
+  isUnauthorized,
   login as loginRequest,
   register as registerRequest,
   updateLessonProgress,
@@ -42,13 +43,15 @@ import type {
   HealthRead,
   AIProvider,
   LessonRead,
-  LessonStudyStateRead,
   StudyArtifactRead,
   SummaryRead,
   UserRead,
 } from "@/types/api";
 
 type BusyState = "idle" | "loading" | "auth" | "enrolling" | "progress" | "summary" | "concepts" | "flashcards";
+
+const TOKEN_STORAGE_KEY = "scholartube_edu_token";
+const SEARCH_DEBOUNCE_MS = 300;
 
 const categories = ["all", "Python cơ bản", "Toán học cho AI", "ML/DL", "Computer Vision", "NLP"];
 
@@ -62,9 +65,9 @@ export default function Home() {
   const [authPassword, setAuthPassword] = useState("Demo@12345");
   const [authRole, setAuthRole] = useState<"student" | "instructor">("student");
   const [courses, setCourses] = useState<CourseListRead[]>([]);
+  const [coursesVersion, setCoursesVersion] = useState(0);
   const [selectedCourse, setSelectedCourse] = useState<CourseDetailRead | null>(null);
   const [selectedLesson, setSelectedLesson] = useState<LessonRead | null>(null);
-  const [studyState, setStudyState] = useState<LessonStudyStateRead | null>(null);
   const [summary, setSummary] = useState<SummaryRead | null>(null);
   const [concepts, setConcepts] = useState<StudyArtifactRead | null>(null);
   const [flashcards, setFlashcards] = useState<StudyArtifactRead | null>(null);
@@ -74,21 +77,113 @@ export default function Home() {
   const [busy, setBusy] = useState<BusyState>("idle");
   const [error, setError] = useState<string | null>(null);
 
+  const debouncedQuery = useDebouncedValue(query, SEARCH_DEBOUNCE_MS);
+  const selectedLessonId = selectedLesson?.id ?? null;
+
+  // Load API health and restore a saved session once on mount.
   useEffect(() => {
+    let cancelled = false;
+
+    async function bootstrap() {
+      setBusy("loading");
+      try {
+        const nextHealth = await getHealth();
+        if (!cancelled) {
+          setHealth(nextHealth);
+          setAiProvider(nextHealth.ai_provider ?? "groq");
+        }
+      } catch (exception) {
+        if (!cancelled) setError(toErrorMessage(exception));
+      }
+
+      const storedToken = window.localStorage.getItem(TOKEN_STORAGE_KEY);
+      if (storedToken) {
+        try {
+          const restoredUser = await getMe(storedToken);
+          if (!cancelled) {
+            setAuthToken(storedToken);
+            setActiveUser(restoredUser);
+          }
+        } catch (exception) {
+          if (isUnauthorized(exception)) {
+            window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+          } else if (!cancelled) {
+            setError(toErrorMessage(exception));
+          }
+        }
+      }
+
+      if (!cancelled) setBusy("idle");
+    }
+
     void bootstrap();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
+  // Reload the catalog when the user, filters or enrollment state change.
   useEffect(() => {
-    if (activeUser && authToken) {
-      void refreshCourses(activeUser.id, category, query, authToken);
-    }
-  }, [activeUser, authToken, category, query]);
+    if (!activeUser || !authToken) return;
+    let cancelled = false;
 
+    getCourses(activeUser.id, category, debouncedQuery.trim() || undefined, authToken)
+      .then((nextCourses) => {
+        if (!cancelled) setCourses(nextCourses);
+      })
+      .catch((exception: unknown) => {
+        if (!cancelled) setError(toErrorMessage(exception));
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeUser, authToken, category, debouncedQuery, coursesVersion]);
+
+  // Open the first course automatically once the catalog is available.
   useEffect(() => {
-    if (selectedLesson && authToken) {
-      void refreshStudyState(selectedLesson.id, authToken);
-    }
-  }, [selectedLesson, authToken]);
+    const firstCourse = courses[0];
+    if (!activeUser || !authToken || selectedCourse || !firstCourse) return;
+    let cancelled = false;
+
+    getCourse(firstCourse.id, activeUser.id, authToken)
+      .then((course) => {
+        if (cancelled) return;
+        setSelectedCourse(course);
+        setSelectedLesson(firstLessonOf(course));
+      })
+      .catch((exception: unknown) => {
+        if (!cancelled) setError(toErrorMessage(exception));
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeUser, authToken, courses, selectedCourse]);
+
+  // Load saved AI study material for the lesson being watched.
+  useEffect(() => {
+    setSummary(null);
+    setConcepts(null);
+    setFlashcards(null);
+    if (!selectedLessonId || !authToken) return;
+    let cancelled = false;
+
+    getLessonStudyState(selectedLessonId, authToken)
+      .then((state) => {
+        if (cancelled) return;
+        setSummary(state.summary);
+        setConcepts(state.key_concepts);
+        setFlashcards(state.flashcards);
+      })
+      .catch(() => {
+        // No saved study material yet is a normal state; keep the panel empty.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedLessonId, authToken]);
 
   const courseLessons = useMemo(
     () => selectedCourse?.sections.flatMap((section) => section.lessons) ?? [],
@@ -100,73 +195,24 @@ export default function Home() {
     [courses, activeUser],
   );
 
-  async function bootstrap() {
-    setBusy("loading");
-    try {
-      const nextHealth = await getHealth();
-      const storedToken = typeof window !== "undefined" ? window.localStorage.getItem("scholartube_edu_token") : null;
-      let restoredUser: UserRead | null = null;
-      if (storedToken) {
-        try {
-          restoredUser = await getMe(storedToken);
-          setAuthToken(storedToken);
-        } catch {
-          window.localStorage.removeItem("scholartube_edu_token");
-        }
-      }
-      setHealth(nextHealth);
-      setAiProvider(nextHealth.ai_provider ?? "groq");
-      setActiveUser(restoredUser);
-      if (restoredUser) {
-        const nextCourses = await getCourses(restoredUser.id, undefined, undefined, storedToken ?? undefined);
-        setCourses(nextCourses);
-        const firstCourse = nextCourses[0];
-        if (firstCourse) {
-          await openCourse(firstCourse.id, restoredUser.id, storedToken ?? undefined);
-        }
-      }
-    } catch (exception) {
-      setError(toErrorMessage(exception));
-    } finally {
-      setBusy("idle");
+  function reportError(exception: unknown) {
+    if (isUnauthorized(exception)) {
+      handleLogout();
+      setError("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+      return;
     }
+    setError(toErrorMessage(exception));
   }
 
-  async function refreshCourses(userId?: string, nextCategory = category, nextQuery = query, token = authToken) {
-    if (!token) return;
-    try {
-      setCourses(await getCourses(userId, nextCategory, nextQuery, token));
-    } catch (exception) {
-      setError(toErrorMessage(exception));
-    }
-  }
-
-  async function openCourse(courseId: string, userId = activeUser?.id, token = authToken) {
-    if (!token) return;
+  async function openCourse(courseId: string, keepLessonId?: string) {
+    if (!activeUser || !authToken) return;
     setError(null);
     try {
-      const course = await getCourse(courseId, userId, token);
+      const course = await getCourse(courseId, activeUser.id, authToken);
       setSelectedCourse(course);
-      const firstLesson = course.sections[0]?.lessons[0] ?? null;
-      setSelectedLesson(firstLesson);
+      setSelectedLesson(findLesson(course, keepLessonId) ?? firstLessonOf(course));
     } catch (exception) {
-      setError(toErrorMessage(exception));
-    }
-  }
-
-  async function refreshStudyState(lessonId: string, token = authToken) {
-    if (!token) return;
-    try {
-      const nextState = await getLessonStudyState(lessonId, token);
-      setStudyState(nextState);
-      setSummary(nextState.summary);
-      setConcepts(nextState.key_concepts);
-      setFlashcards(nextState.flashcards);
-    } catch {
-      setStudyState(null);
-      setSummary(null);
-      setConcepts(null);
-      setFlashcards(null);
+      reportError(exception);
     }
   }
 
@@ -176,10 +222,10 @@ export default function Home() {
     setBusy("enrolling");
     try {
       await enrollCourse(activeUser.id, selectedCourse.id, authToken);
-      await refreshCourses(activeUser.id);
-      await openCourse(selectedCourse.id, activeUser.id);
+      setCoursesVersion((version) => version + 1);
+      await openCourse(selectedCourse.id, selectedLesson?.id);
     } catch (exception) {
-      setError(toErrorMessage(exception));
+      reportError(exception);
     } finally {
       setBusy("idle");
     }
@@ -192,23 +238,17 @@ export default function Home() {
     try {
       const response =
         authMode === "login"
-          ? await loginRequest({ email: authEmail, password: authPassword })
+          ? await loginRequest({ email: authEmail.trim(), password: authPassword })
           : await registerRequest({
-              name: authName,
-              email: authEmail,
+              name: authName.trim(),
+              email: authEmail.trim(),
               password: authPassword,
               role: authRole,
             });
 
-      window.localStorage.setItem("scholartube_edu_token", response.access_token);
+      window.localStorage.setItem(TOKEN_STORAGE_KEY, response.access_token);
       setAuthToken(response.access_token);
       setActiveUser(response.user);
-      const nextCourses = await getCourses(response.user.id, undefined, undefined, response.access_token);
-      setCourses(nextCourses);
-      const nextCourseId = selectedCourse?.id ?? nextCourses[0]?.id;
-      if (nextCourseId) {
-        await openCourse(nextCourseId, response.user.id, response.access_token);
-      }
     } catch (exception) {
       setError(toErrorMessage(exception));
     } finally {
@@ -217,16 +257,18 @@ export default function Home() {
   }
 
   function handleLogout() {
-    window.localStorage.removeItem("scholartube_edu_token");
+    window.localStorage.removeItem(TOKEN_STORAGE_KEY);
     setAuthToken(null);
     setActiveUser(null);
     setCourses([]);
     setSelectedCourse(null);
     setSelectedLesson(null);
-    setStudyState(null);
     setSummary(null);
     setConcepts(null);
     setFlashcards(null);
+    setCategory("all");
+    setQuery("");
+    setError(null);
   }
 
   async function handleCompleteLesson() {
@@ -235,10 +277,10 @@ export default function Home() {
     setBusy("progress");
     try {
       await updateLessonProgress(activeUser.id, selectedLesson.id, authToken);
-      await refreshCourses(activeUser.id, category, query, authToken);
-      await openCourse(selectedCourse.id, activeUser.id, authToken);
+      setCoursesVersion((version) => version + 1);
+      await openCourse(selectedCourse.id, selectedLesson.id);
     } catch (exception) {
-      setError(toErrorMessage(exception));
+      reportError(exception);
     } finally {
       setBusy("idle");
     }
@@ -262,7 +304,7 @@ export default function Home() {
       );
       setSummary(result);
     } catch (exception) {
-      setError(toErrorMessage(exception));
+      reportError(exception);
     } finally {
       setBusy("idle");
     }
@@ -290,7 +332,7 @@ export default function Home() {
         setFlashcards(result);
       }
     } catch (exception) {
-      setError(toErrorMessage(exception));
+      reportError(exception);
     } finally {
       setBusy("idle");
     }
@@ -351,7 +393,7 @@ export default function Home() {
         </section>
 
         {error ? (
-          <div className="notice errorNotice authNotice">
+          <div className="notice errorNotice authNotice" role="alert">
             <AlertCircle size={18} />
             <span>{error}</span>
           </div>
@@ -383,7 +425,7 @@ export default function Home() {
             <span>
               {activeUser.name} <small>{activeUser.role}</small>
             </span>
-            <button type="button" onClick={handleLogout} title="Logout">
+            <button type="button" onClick={handleLogout} title="Logout" aria-label="Logout">
               <LogOut size={16} />
             </button>
           </div>
@@ -391,7 +433,7 @@ export default function Home() {
       </header>
 
       {error ? (
-        <div className="notice errorNotice">
+        <div className="notice errorNotice" role="alert">
           <AlertCircle size={18} />
           <span>{error}</span>
         </div>
@@ -409,7 +451,13 @@ export default function Home() {
 
           <label className="searchBox">
             <Search size={17} />
-            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search ML, Python, NLP..." />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search ML, Python, NLP..."
+              aria-label="Search courses"
+              type="search"
+            />
           </label>
 
           <div className="categoryRow">
@@ -432,8 +480,11 @@ export default function Home() {
                 key={course.id}
                 type="button"
                 onClick={() => void openCourse(course.id)}
+                aria-pressed={selectedCourse?.id === course.id}
               >
-                <img src={course.thumbnail_url} alt="" />
+                {/* Thumbnails come from arbitrary hosts, so a plain <img> avoids next/image remote config. */}
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={course.thumbnail_url} alt="" loading="lazy" />
                 <div>
                   <strong>{course.title}</strong>
                   <p>{course.subtitle}</p>
@@ -582,7 +633,6 @@ export default function Home() {
             </div>
           ) : null}
 
-          {studyState ? <span className="tinyNote">Study state loaded for lesson {studyState.lesson_id.slice(0, 8)}.</span> : null}
         </aside>
       </section>
     </main>
@@ -764,6 +814,28 @@ function renderArtifactItems(artifact: StudyArtifactRead) {
       })}
     </div>
   );
+}
+
+function useDebouncedValue<T>(value: T, delayMs: number): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebounced(value), delayMs);
+    return () => window.clearTimeout(timer);
+  }, [value, delayMs]);
+  return debounced;
+}
+
+function firstLessonOf(course: CourseDetailRead): LessonRead | null {
+  return course.sections[0]?.lessons[0] ?? null;
+}
+
+function findLesson(course: CourseDetailRead, lessonId?: string): LessonRead | null {
+  if (!lessonId) return null;
+  for (const section of course.sections) {
+    const lesson = section.lessons.find((item) => item.id === lessonId);
+    if (lesson) return lesson;
+  }
+  return null;
 }
 
 function toErrorMessage(exception: unknown): string {

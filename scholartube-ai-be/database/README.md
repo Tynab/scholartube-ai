@@ -17,15 +17,15 @@ khoa.pham@scholartube.edu / Demo@12345
 PostgreSQL example:
 
 ```bash
-psql "$DATABASE_URL" -f backend/database/schema.sql
-psql "$DATABASE_URL" -f backend/database/sample_data.sql
+psql "$DATABASE_URL" -f scholartube-ai-be/database/schema.sql
+psql "$DATABASE_URL" -f scholartube-ai-be/database/sample_data.sql
 ```
 
 Local SQLite note:
 
 ```bash
-cd backend
-python scripts/init_db.py
+cd scholartube-ai-be
+python -m scripts.init_db
 ```
 
-`schema.sql` is written for PostgreSQL/Supabase. For local SQLite, let SQLAlchemy create tables through `python scripts/init_db.py` or backend startup. The same demo data is seeded automatically on backend startup when the course catalog is empty.
+`schema.sql` is written for PostgreSQL/Supabase. For local SQLite, let SQLAlchemy create tables through `python -m scripts.init_db` or backend startup. The same demo data is seeded automatically on backend startup when the course catalog is empty.

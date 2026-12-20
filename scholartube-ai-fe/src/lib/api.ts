@@ -20,30 +20,68 @@ import type {
   VideoRead,
 } from "@/types/api";
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api";
+const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api").replace(/\/+$/, "");
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
 
 async function request<T>(path: string, init?: RequestInit, token?: string): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
-
-  if (!response.ok) {
-    let message = `${response.status} ${response.statusText}`;
-    try {
-      const body = (await response.json()) as { detail?: string };
-      message = body.detail ?? message;
-    } catch {
-      message = await response.text();
-    }
-    throw new Error(message);
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      headers: {
+        Accept: "application/json",
+        ...(init?.body ? { "Content-Type": "application/json" } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch {
+    throw new ApiError(`Cannot reach the API at ${API_BASE_URL}. Is the backend running?`, 0);
   }
 
-  return response.json() as Promise<T>;
+  if (!response.ok) {
+    throw new ApiError(await readErrorMessage(response), response.status);
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  return (await response.json()) as T;
+}
+
+async function readErrorMessage(response: Response): Promise<string> {
+  const fallback = `${response.status} ${response.statusText}`.trim();
+  const raw = await response.text().catch(() => "");
+  if (!raw) return fallback;
+
+  try {
+    const body = JSON.parse(raw) as { detail?: unknown };
+    return formatDetail(body.detail) ?? fallback;
+  } catch {
+    return raw;
+  }
+}
+
+/** FastAPI returns `detail` as a string, or as a list of validation errors. */
+function formatDetail(detail: unknown): string | null {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((item) => (item && typeof item === "object" && "msg" in item ? String((item as { msg: unknown }).msg) : null))
+      .filter((message): message is string => Boolean(message));
+    return messages.length ? messages.join("; ") : null;
+  }
+  return null;
 }
 
 export function getHealth(): Promise<HealthRead> {
@@ -68,33 +106,33 @@ export function getMe(token: string): Promise<UserRead> {
   return request<UserRead>("/auth/me", { cache: "no-store" }, token);
 }
 
-export function getVideos(): Promise<VideoRead[]> {
-  return request<VideoRead[]>("/videos", { cache: "no-store" });
+export function getVideos(token: string): Promise<VideoRead[]> {
+  return request<VideoRead[]>("/videos", { cache: "no-store" }, token);
 }
 
-export function getVideo(videoId: string): Promise<VideoDetailRead> {
-  return request<VideoDetailRead>(`/videos/${videoId}`, { cache: "no-store" });
+export function getVideo(videoId: string, token: string): Promise<VideoDetailRead> {
+  return request<VideoDetailRead>(`/videos/${encodeURIComponent(videoId)}`, { cache: "no-store" }, token);
 }
 
-export function loadTranscript(payload: TranscriptLoadPayload): Promise<VideoDetailRead> {
+export function loadTranscript(payload: TranscriptLoadPayload, token: string): Promise<VideoDetailRead> {
   return request<VideoDetailRead>("/transcripts", {
     method: "POST",
     body: JSON.stringify(payload),
-  });
+  }, token);
 }
 
-export function createSummary(payload: SummaryPayload): Promise<SummaryRead> {
+export function createSummary(payload: SummaryPayload, token: string): Promise<SummaryRead> {
   return request<SummaryRead>("/summaries", {
     method: "POST",
     body: JSON.stringify(payload),
-  });
+  }, token);
 }
 
-export function createStudyArtifact(payload: StudyArtifactPayload): Promise<StudyArtifactRead> {
+export function createStudyArtifact(payload: StudyArtifactPayload, token: string): Promise<StudyArtifactRead> {
   return request<StudyArtifactRead>("/study-artifacts", {
     method: "POST",
     body: JSON.stringify(payload),
-  });
+  }, token);
 }
 
 export function getDemoUsers(token?: string): Promise<UserRead[]> {
@@ -112,7 +150,7 @@ export function getCourses(userId?: string, category?: string, query?: string, t
 
 export function getCourse(courseId: string, userId?: string, token?: string): Promise<CourseDetailRead> {
   const suffix = userId ? `?user_id=${encodeURIComponent(userId)}` : "";
-  return request<CourseDetailRead>(`/marketplace/courses/${courseId}${suffix}`, { cache: "no-store" }, token);
+  return request<CourseDetailRead>(`/marketplace/courses/${encodeURIComponent(courseId)}${suffix}`, { cache: "no-store" }, token);
 }
 
 export function enrollCourse(userId: string, courseId: string, token?: string): Promise<EnrollmentRead> {
@@ -130,19 +168,23 @@ export function updateLessonProgress(userId: string, lessonId: string, token?: s
 }
 
 export function getLessonStudyState(lessonId: string, token?: string): Promise<LessonStudyStateRead> {
-  return request<LessonStudyStateRead>(`/marketplace/lessons/${lessonId}/study-state`, { cache: "no-store" }, token);
+  return request<LessonStudyStateRead>(`/marketplace/lessons/${encodeURIComponent(lessonId)}/study-state`, { cache: "no-store" }, token);
 }
 
 export function createLessonSummary(lessonId: string, payload: LessonSummaryPayload, token?: string): Promise<SummaryRead> {
-  return request<SummaryRead>(`/marketplace/lessons/${lessonId}/summary`, {
+  return request<SummaryRead>(`/marketplace/lessons/${encodeURIComponent(lessonId)}/summary`, {
     method: "POST",
     body: JSON.stringify(payload),
   }, token);
 }
 
 export function createLessonArtifact(lessonId: string, payload: LessonArtifactPayload, token?: string): Promise<StudyArtifactRead> {
-  return request<StudyArtifactRead>(`/marketplace/lessons/${lessonId}/artifacts`, {
+  return request<StudyArtifactRead>(`/marketplace/lessons/${encodeURIComponent(lessonId)}/artifacts`, {
     method: "POST",
     body: JSON.stringify(payload),
   }, token);
+}
+
+export function isUnauthorized(exception: unknown): boolean {
+  return exception instanceof ApiError && exception.status === 401;
 }

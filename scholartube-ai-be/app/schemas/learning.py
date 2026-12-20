@@ -7,7 +7,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.video import StudyArtifactRead, SummaryRead
 
-
 Role = Literal["student", "instructor", "admin"]
 
 

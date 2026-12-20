@@ -4,9 +4,6 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from langchain_community.document_loaders import YoutubeLoader
-from langchain_community.document_loaders.youtube import TranscriptFormat
-
 
 @dataclass(slots=True)
 class LoadedTranscript:
@@ -30,6 +27,9 @@ def load_transcript(
     chunked: bool,
     chunk_size_seconds: int,
 ) -> LoadedTranscript:
+    from langchain_community.document_loaders import YoutubeLoader
+    from langchain_community.document_loaders.youtube import TranscriptFormat
+
     url = normalize_youtube_url(youtube_url)
 
     if chunked:

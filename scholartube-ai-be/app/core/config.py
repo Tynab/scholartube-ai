@@ -7,6 +7,10 @@ from urllib.parse import quote_plus
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+LOCAL_ENVIRONMENTS = {"development", "dev", "local", "test"}
+INSECURE_SECRET_KEYS = {"", "dev-scholar-tube-edu-change-me", "change-me-in-production"}
+MIN_SECRET_KEY_LENGTH = 32
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
@@ -34,6 +38,20 @@ class Settings(BaseSettings):
     db_database: str | None = Field(default=None, alias="DB_DATABASE")
     db_ssl_mode: str | None = Field(default=None, alias="DB_SSL_MODE")
     sqlite_path: str = Field(default="./scholartube.db", alias="SQLITE_PATH")
+
+    @property
+    def is_local_environment(self) -> bool:
+        return self.environment.strip().lower() in LOCAL_ENVIRONMENTS
+
+    def validate_runtime(self) -> None:
+        """Refuse to start outside local development with a missing or placeholder SECRET_KEY."""
+        if self.is_local_environment:
+            return
+        if self.secret_key in INSECURE_SECRET_KEYS or len(self.secret_key) < MIN_SECRET_KEY_LENGTH:
+            raise RuntimeError(
+                f"SECRET_KEY must be set to a random value of at least {MIN_SECRET_KEY_LENGTH} characters "
+                f"when ENVIRONMENT={self.environment!r}."
+            )
 
     @property
     def cors_origins(self) -> list[str]:

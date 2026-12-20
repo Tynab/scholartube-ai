@@ -7,7 +7,6 @@ from app.models.learning import Course, CourseSection, Enrollment, Lesson, Revie
 from app.models.video import Video
 from app.services.auth import hash_password
 
-
 DEMO_PASSWORD = "Demo@12345"
 
 

@@ -5,7 +5,6 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-
 Language = Literal["vi", "en"]
 DetailLevel = Literal["brief", "standard", "deep"]
 ArtifactType = Literal["key_concepts", "flashcards", "quiz", "outline"]
