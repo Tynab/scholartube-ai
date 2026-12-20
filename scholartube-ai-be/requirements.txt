@@ -1,7 +1,7 @@
 fastapi
 uvicorn[standard]
 pydantic-settings
-SQLAlchemy>=2.0
+SQLAlchemy>=2.1.10
 psycopg[binary]
 python-dotenv
 langchain
