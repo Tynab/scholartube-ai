@@ -1,69 +1,55 @@
 "use client";
 
-import {
-  AlertCircle,
-  BookOpen,
-  Brain,
-  CheckCircle2,
-  Clock3,
-  Database,
-  GraduationCap,
-  Layers3,
-  Loader2,
-  Lock,
-  LogIn,
-  LogOut,
-  PlayCircle,
-  Search,
-  Sparkles,
-  Star,
-  UserPlus,
-  UserRound,
-} from "lucide-react";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { AlertCircle, CheckCircle2, Database, LogOut, UserRound } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
-import { LessonPlayer } from "@/components/LessonPlayer";
+import { AiPanel, type AiAction } from "@/components/AiPanel";
+import { AuthScreen } from "@/components/AuthScreen";
+import { CatalogPanel } from "@/components/CatalogPanel";
+import { LearningPanel } from "@/components/LearningPanel";
+import { StatusPill } from "@/components/ui";
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import {
   createLessonArtifact,
   createLessonSummary,
   enrollCourse,
   getCourse,
   getCourses,
-  getHealth,
   getLessonStudyState,
   getMe,
+  getSystemStatus,
   isUnauthorized,
   login as loginRequest,
+  logout as logoutRequest,
   register as registerRequest,
   updateLessonProgress,
 } from "@/lib/api";
+import { allLessons, pickLesson } from "@/lib/course";
+import { providerConfigured, providerLabel, toErrorMessage } from "@/lib/format";
+import { readSelectionFromUrl, readStoredToken, type Selection, storeToken, writeSelectionToUrl } from "@/lib/session";
 import type {
+  AIProvider,
+  AuthLoginPayload,
+  AuthRegisterPayload,
+  AuthTokenRead,
   CourseDetailRead,
   CourseListRead,
-  HealthRead,
-  AIProvider,
   LessonRead,
   StudyArtifactRead,
   SummaryRead,
+  SystemStatusRead,
   UserRead,
 } from "@/types/api";
 
-type BusyState = "idle" | "loading" | "auth" | "enrolling" | "progress" | "summary" | "concepts" | "flashcards";
+type BusyState = "idle" | "loading" | "auth" | "enrolling" | "progress" | AiAction;
 
-const TOKEN_STORAGE_KEY = "scholartube_edu_token";
 const SEARCH_DEBOUNCE_MS = 300;
-
-const categories = ["all", "Python cơ bản", "Toán học cho AI", "ML/DL", "Computer Vision", "NLP"];
+const STUDY_LANGUAGE = "vi";
 
 export default function Home() {
-  const [health, setHealth] = useState<HealthRead | null>(null);
+  const [systemStatus, setSystemStatus] = useState<SystemStatusRead | null>(null);
   const [activeUser, setActiveUser] = useState<UserRead | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
-  const [authMode, setAuthMode] = useState<"login" | "register">("login");
-  const [authName, setAuthName] = useState("");
-  const [authEmail, setAuthEmail] = useState("student@scholartube.edu");
-  const [authPassword, setAuthPassword] = useState("Demo@12345");
-  const [authRole, setAuthRole] = useState<"student" | "instructor">("student");
   const [courses, setCourses] = useState<CourseListRead[]>([]);
   const [coursesVersion, setCoursesVersion] = useState(0);
   const [selectedCourse, setSelectedCourse] = useState<CourseDetailRead | null>(null);
@@ -77,50 +63,63 @@ export default function Home() {
   const [busy, setBusy] = useState<BusyState>("idle");
   const [error, setError] = useState<string | null>(null);
 
+  // Course/lesson from the address bar, applied once the user is signed in.
+  const pendingSelection = useRef<Selection | null>(null);
   const debouncedQuery = useDebouncedValue(query, SEARCH_DEBOUNCE_MS);
   const selectedLessonId = selectedLesson?.id ?? null;
+  const selectedLessonLocked = selectedLesson?.locked ?? true;
 
-  // Load API health and restore a saved session once on mount.
+  // Restore a saved session once on mount.
   useEffect(() => {
     let cancelled = false;
+    pendingSelection.current = readSelectionFromUrl();
 
-    async function bootstrap() {
+    async function restoreSession() {
+      const storedToken = readStoredToken();
+      if (!storedToken) return;
       setBusy("loading");
       try {
-        const nextHealth = await getHealth();
+        const restoredUser = await getMe(storedToken);
         if (!cancelled) {
-          setHealth(nextHealth);
-          setAiProvider(nextHealth.ai_provider ?? "groq");
+          setAuthToken(storedToken);
+          setActiveUser(restoredUser);
         }
       } catch (exception) {
-        if (!cancelled) setError(toErrorMessage(exception));
-      }
-
-      const storedToken = window.localStorage.getItem(TOKEN_STORAGE_KEY);
-      if (storedToken) {
-        try {
-          const restoredUser = await getMe(storedToken);
-          if (!cancelled) {
-            setAuthToken(storedToken);
-            setActiveUser(restoredUser);
-          }
-        } catch (exception) {
-          if (isUnauthorized(exception)) {
-            window.localStorage.removeItem(TOKEN_STORAGE_KEY);
-          } else if (!cancelled) {
-            setError(toErrorMessage(exception));
-          }
+        if (isUnauthorized(exception)) {
+          storeToken(null);
+        } else if (!cancelled) {
+          setError(toErrorMessage(exception));
         }
+      } finally {
+        if (!cancelled) setBusy("idle");
       }
-
-      if (!cancelled) setBusy("idle");
     }
 
-    void bootstrap();
+    void restoreSession();
     return () => {
       cancelled = true;
     };
   }, []);
+
+  // Load the API configuration once signed in.
+  useEffect(() => {
+    if (!authToken) return;
+    let cancelled = false;
+
+    getSystemStatus(authToken)
+      .then((status) => {
+        if (cancelled) return;
+        setSystemStatus(status);
+        setAiProvider(status.ai_provider === "openai" ? "openai" : "groq");
+      })
+      .catch(() => {
+        if (!cancelled) setSystemStatus(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken]);
 
   // Reload the catalog when the user, filters or enrollment state change.
   useEffect(() => {
@@ -140,17 +139,20 @@ export default function Home() {
     };
   }, [activeUser, authToken, category, debouncedQuery, coursesVersion]);
 
-  // Open the first course automatically once the catalog is available.
+  // Open the course from the address bar, or the first course of the catalog.
   useEffect(() => {
-    const firstCourse = courses[0];
-    if (!activeUser || !authToken || selectedCourse || !firstCourse) return;
+    if (!activeUser || !authToken || selectedCourse || courses.length === 0) return;
+    const pending = pendingSelection.current;
+    const courseId = pending?.courseId ?? courses[0].id;
     let cancelled = false;
 
-    getCourse(firstCourse.id, activeUser.id, authToken)
+    getCourse(courseId, activeUser.id, authToken)
+      .catch(() => (courseId === courses[0].id ? Promise.reject(new Error("Course not found.")) : getCourse(courses[0].id, activeUser.id, authToken)))
       .then((course) => {
         if (cancelled) return;
         setSelectedCourse(course);
-        setSelectedLesson(firstLessonOf(course));
+        setSelectedLesson(pickLesson(course, course.id === pending?.courseId ? pending?.lessonId : null));
+        pendingSelection.current = null;
       })
       .catch((exception: unknown) => {
         if (!cancelled) setError(toErrorMessage(exception));
@@ -161,15 +163,21 @@ export default function Home() {
     };
   }, [activeUser, authToken, courses, selectedCourse]);
 
+  // Keep the address bar in sync so a lesson can be shared or reloaded.
+  useEffect(() => {
+    if (!activeUser) return;
+    writeSelectionToUrl({ courseId: selectedCourse?.id ?? null, lessonId: selectedLessonId });
+  }, [activeUser, selectedCourse?.id, selectedLessonId]);
+
   // Load saved AI study material for the lesson being watched.
   useEffect(() => {
     setSummary(null);
     setConcepts(null);
     setFlashcards(null);
-    if (!selectedLessonId || !authToken) return;
+    if (!selectedLessonId || selectedLessonLocked || !authToken) return;
     let cancelled = false;
 
-    getLessonStudyState(selectedLessonId, authToken)
+    getLessonStudyState(selectedLessonId, authToken, STUDY_LANGUAGE)
       .then((state) => {
         if (cancelled) return;
         setSummary(state.summary);
@@ -177,89 +185,25 @@ export default function Home() {
         setFlashcards(state.flashcards);
       })
       .catch(() => {
-        // No saved study material yet is a normal state; keep the panel empty.
+        // No saved study material is a normal state; keep the panel empty.
       });
 
     return () => {
       cancelled = true;
     };
-  }, [selectedLessonId, authToken]);
+  }, [selectedLessonId, selectedLessonLocked, authToken]);
 
-  const courseLessons = useMemo(
-    () => selectedCourse?.sections.flatMap((section) => section.lessons) ?? [],
-    [selectedCourse],
-  );
-
-  const activeUserCourses = useMemo(
-    () => courses.filter((course) => course.instructor.id === activeUser?.id),
+  const lessonCount = useMemo(() => allLessons(selectedCourse).length, [selectedCourse]);
+  const managedCourseCount = useMemo(
+    () => courses.filter((course) => course.instructor.id === activeUser?.id).length,
     [courses, activeUser],
   );
 
-  function reportError(exception: unknown) {
-    if (isUnauthorized(exception)) {
-      handleLogout();
-      setError("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
-      return;
-    }
-    setError(toErrorMessage(exception));
-  }
-
-  async function openCourse(courseId: string, keepLessonId?: string) {
-    if (!activeUser || !authToken) return;
-    setError(null);
-    try {
-      const course = await getCourse(courseId, activeUser.id, authToken);
-      setSelectedCourse(course);
-      setSelectedLesson(findLesson(course, keepLessonId) ?? firstLessonOf(course));
-    } catch (exception) {
-      reportError(exception);
-    }
-  }
-
-  async function handleEnroll() {
-    if (!activeUser || !authToken || !selectedCourse) return;
-    setError(null);
-    setBusy("enrolling");
-    try {
-      await enrollCourse(activeUser.id, selectedCourse.id, authToken);
-      setCoursesVersion((version) => version + 1);
-      await openCourse(selectedCourse.id, selectedLesson?.id);
-    } catch (exception) {
-      reportError(exception);
-    } finally {
-      setBusy("idle");
-    }
-  }
-
-  async function handleAuthSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setError(null);
-    setBusy("auth");
-    try {
-      const response =
-        authMode === "login"
-          ? await loginRequest({ email: authEmail.trim(), password: authPassword })
-          : await registerRequest({
-              name: authName.trim(),
-              email: authEmail.trim(),
-              password: authPassword,
-              role: authRole,
-            });
-
-      window.localStorage.setItem(TOKEN_STORAGE_KEY, response.access_token);
-      setAuthToken(response.access_token);
-      setActiveUser(response.user);
-    } catch (exception) {
-      setError(toErrorMessage(exception));
-    } finally {
-      setBusy("idle");
-    }
-  }
-
-  function handleLogout() {
-    window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+  function resetSession() {
+    storeToken(null);
     setAuthToken(null);
     setActiveUser(null);
+    setSystemStatus(null);
     setCourses([]);
     setSelectedCourse(null);
     setSelectedLesson(null);
@@ -268,62 +212,103 @@ export default function Home() {
     setFlashcards(null);
     setCategory("all");
     setQuery("");
+    writeSelectionToUrl({ courseId: null, lessonId: null });
+  }
+
+  function reportError(exception: unknown) {
+    if (isUnauthorized(exception)) {
+      resetSession();
+      setError("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+      return;
+    }
+    setError(toErrorMessage(exception));
+  }
+
+  async function runBusy(state: BusyState, action: () => Promise<void>) {
     setError(null);
+    setBusy(state);
+    try {
+      await action();
+    } catch (exception) {
+      reportError(exception);
+    } finally {
+      setBusy("idle");
+    }
+  }
+
+  function startSession(response: AuthTokenRead) {
+    storeToken(response.access_token);
+    setAuthToken(response.access_token);
+    setActiveUser(response.user);
+  }
+
+  async function handleLogin(payload: AuthLoginPayload) {
+    await runBusy("auth", async () => startSession(await loginRequest(payload)));
+  }
+
+  async function handleRegister(payload: AuthRegisterPayload) {
+    await runBusy("auth", async () => startSession(await registerRequest(payload)));
+  }
+
+  async function handleLogout() {
+    const token = authToken;
+    resetSession();
+    setError(null);
+    if (token) {
+      // Revoke the token on the server too; signing out locally works even if this fails.
+      await logoutRequest(token).catch(() => undefined);
+    }
+  }
+
+  async function openCourse(courseId: string, keepLessonId?: string | null) {
+    if (!activeUser || !authToken) return;
+    const course = await getCourse(courseId, activeUser.id, authToken);
+    setSelectedCourse(course);
+    setSelectedLesson(pickLesson(course, keepLessonId));
+  }
+
+  async function handleEnroll() {
+    if (!activeUser || !authToken || !selectedCourse) return;
+    const courseId = selectedCourse.id;
+    const lessonId = selectedLesson?.id;
+    await runBusy("enrolling", async () => {
+      await enrollCourse(activeUser.id, courseId, authToken);
+      setCoursesVersion((version) => version + 1);
+      await openCourse(courseId, lessonId);
+    });
   }
 
   async function handleCompleteLesson() {
     if (!activeUser || !authToken || !selectedCourse || !selectedLesson) return;
-    setError(null);
-    setBusy("progress");
-    try {
-      await updateLessonProgress(activeUser.id, selectedLesson.id, authToken);
+    const courseId = selectedCourse.id;
+    const lessonId = selectedLesson.id;
+    await runBusy("progress", async () => {
+      await updateLessonProgress(activeUser.id, lessonId, authToken);
       setCoursesVersion((version) => version + 1);
-      await openCourse(selectedCourse.id, selectedLesson.id);
-    } catch (exception) {
-      reportError(exception);
-    } finally {
-      setBusy("idle");
-    }
+      await openCourse(courseId, lessonId);
+    });
   }
 
   async function handleSummary() {
     if (!selectedLesson || !authToken) return;
-    setError(null);
-    setBusy("summary");
-    try {
+    const lessonId = selectedLesson.id;
+    await runBusy("summary", async () => {
       const result = await createLessonSummary(
-        selectedLesson.id,
-        {
-          language: "vi",
-          detail_level: "standard",
-          provider: aiProvider,
-          temperature: 0.2,
-          chunk_size_seconds: 120,
-        },
+        lessonId,
+        { language: STUDY_LANGUAGE, detail_level: "standard", provider: aiProvider, temperature: 0.2, chunk_size_seconds: 120 },
         authToken,
       );
       setSummary(result);
-    } catch (exception) {
-      reportError(exception);
-    } finally {
-      setBusy("idle");
-    }
+    });
   }
 
   async function handleArtifact(kind: "key_concepts" | "flashcards") {
     if (!selectedLesson || !authToken) return;
-    setError(null);
-    setBusy(kind === "key_concepts" ? "concepts" : "flashcards");
-    try {
+    const lessonId = selectedLesson.id;
+    await runBusy(kind === "key_concepts" ? "concepts" : "flashcards", async () => {
       const result = await createLessonArtifact(
-        selectedLesson.id,
-        {
-          artifact_type: kind,
-          language: "vi",
-          provider: aiProvider,
-          temperature: 0.2,
-          chunk_size_seconds: 120,
-        },
+        lessonId,
+        { artifact_type: kind, language: STUDY_LANGUAGE, provider: aiProvider, temperature: 0.2, chunk_size_seconds: 120 },
         authToken,
       );
       if (kind === "key_concepts") {
@@ -331,76 +316,17 @@ export default function Home() {
       } else {
         setFlashcards(result);
       }
-    } catch (exception) {
-      reportError(exception);
-    } finally {
-      setBusy("idle");
-    }
+    });
   }
-
-  const isStudent = activeUser?.role === "student";
-  const isBusy = busy !== "idle";
 
   if (!activeUser) {
-    return (
-      <main className="authShell">
-        <section className="authHero">
-          <div className="authHeader">
-            <p className="eyebrow">AI-powered course marketplace</p>
-            <h1>ScholarTube Edu</h1>
-            <p>
-              Đăng nhập để vào lớp học, theo dõi progress, xem video học thuật và dùng AI tạo summary,
-              key concepts, flashcards theo từng bài giảng.
-            </p>
-            <div className="heroStats authStats">
-              <Metric icon={<BookOpen size={16} />} label="Catalog" value="Python, ML/DL, CV, NLP" />
-              <Metric icon={<Brain size={16} />} label="AI Study" value="Summary + Concepts" />
-              <Metric icon={<GraduationCap size={16} />} label="Progress" value="Enrollment tracking" />
-            </div>
-          </div>
-
-          <div className="authCard panel">
-            <div className="authCardHeader">
-              <span className="authIcon">
-                <UserRound size={22} />
-              </span>
-              <div>
-                <p className="eyebrow">Account</p>
-                <h2>{authMode === "login" ? "Login to continue" : "Create your account"}</h2>
-              </div>
-            </div>
-            <AuthForm
-              authMode={authMode}
-              setAuthMode={setAuthMode}
-              authName={authName}
-              setAuthName={setAuthName}
-              authEmail={authEmail}
-              setAuthEmail={setAuthEmail}
-              authPassword={authPassword}
-              setAuthPassword={setAuthPassword}
-              authRole={authRole}
-              setAuthRole={setAuthRole}
-              busy={busy}
-              onSubmit={handleAuthSubmit}
-            />
-            <div className="authDemoBox">
-              <strong>Demo accounts</strong>
-              <span>student@scholartube.edu / Demo@12345</span>
-              <span>admin@scholartube.edu / Demo@12345</span>
-              <span>khoa.pham@scholartube.edu / Demo@12345</span>
-            </div>
-          </div>
-        </section>
-
-        {error ? (
-          <div className="notice errorNotice authNotice" role="alert">
-            <AlertCircle size={18} />
-            <span>{error}</span>
-          </div>
-        ) : null}
-      </main>
-    );
+    return <AuthScreen busy={busy === "auth" || busy === "loading"} error={error} onLogin={handleLogin} onRegister={handleRegister} />;
   }
+
+  const isBusy = busy !== "idle";
+  const isStudent = activeUser.role === "student";
+  const ready = providerConfigured(systemStatus, aiProvider);
+  const aiRunning: AiAction | null = busy === "summary" || busy === "concepts" || busy === "flashcards" ? busy : null;
 
   return (
     <main className="shell">
@@ -410,22 +336,18 @@ export default function Home() {
           <h1>ScholarTube Edu</h1>
         </div>
         <div className="topbarActions">
+          <StatusPill label={systemStatus?.database ?? "offline"} tone={systemStatus ? "ok" : "warn"} icon={<Database size={15} />} />
           <StatusPill
-            label={health?.database ?? "offline"}
-            tone={health ? "ok" : "warn"}
-            icon={<Database size={15} />}
-          />
-          <StatusPill
-            label={providerConfigured(health, aiProvider) ? `${providerLabel(aiProvider)} ready` : `${providerLabel(aiProvider)} missing`}
-            tone={providerConfigured(health, aiProvider) ? "ok" : "warn"}
-            icon={providerConfigured(health, aiProvider) ? <CheckCircle2 size={15} /> : <AlertCircle size={15} />}
+            label={`${providerLabel(aiProvider)} ${ready ? "ready" : "missing"}`}
+            tone={ready ? "ok" : "warn"}
+            icon={ready ? <CheckCircle2 size={15} /> : <AlertCircle size={15} />}
           />
           <div className="accountPill">
             <UserRound size={16} />
             <span>
               {activeUser.name} <small>{activeUser.role}</small>
             </span>
-            <button type="button" onClick={handleLogout} title="Logout" aria-label="Logout">
+            <button type="button" onClick={() => void handleLogout()} title="Logout" aria-label="Logout">
               <LogOut size={16} />
             </button>
           </div>
@@ -440,421 +362,45 @@ export default function Home() {
       ) : null}
 
       <section className="marketLayout">
-        <aside className="panel catalogPanel">
-          <div className="panelHeader compact">
-            <div>
-              <p className="eyebrow">Catalog</p>
-              <h2>Explore courses</h2>
-            </div>
-            <BookOpen size={20} />
-          </div>
+        <CatalogPanel
+          courses={courses}
+          selectedCourseId={selectedCourse?.id ?? null}
+          category={category}
+          query={query}
+          onCategoryChange={setCategory}
+          onQueryChange={setQuery}
+          onSelectCourse={(courseId) => void runBusy("loading", () => openCourse(courseId))}
+        />
 
-          <label className="searchBox">
-            <Search size={17} />
-            <input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search ML, Python, NLP..."
-              aria-label="Search courses"
-              type="search"
-            />
-          </label>
+        <LearningPanel
+          course={selectedCourse}
+          lesson={selectedLesson}
+          lessonCount={lessonCount}
+          canEnroll={isStudent}
+          canTrackProgress={isStudent && Boolean(selectedCourse?.enrolled)}
+          enrolling={busy === "enrolling"}
+          completing={busy === "progress"}
+          disabled={isBusy}
+          onEnroll={() => void handleEnroll()}
+          onCompleteLesson={() => void handleCompleteLesson()}
+          onSelectLesson={setSelectedLesson}
+        />
 
-          <div className="categoryRow">
-            {categories.map((item) => (
-              <button
-                className={`chip ${category === item ? "active" : ""}`}
-                type="button"
-                key={item}
-                onClick={() => setCategory(item)}
-              >
-                {item === "all" ? "All" : item}
-              </button>
-            ))}
-          </div>
-
-          <div className="courseList">
-            {courses.map((course) => (
-              <button
-                className={`courseCard ${selectedCourse?.id === course.id ? "active" : ""}`}
-                key={course.id}
-                type="button"
-                onClick={() => void openCourse(course.id)}
-                aria-pressed={selectedCourse?.id === course.id}
-              >
-                {/* Thumbnails come from arbitrary hosts, so a plain <img> avoids next/image remote config. */}
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={course.thumbnail_url} alt="" loading="lazy" />
-                <div>
-                  <strong>{course.title}</strong>
-                  <p>{course.subtitle}</p>
-                  <div className="courseMeta">
-                    <span>
-                      <Star size={13} /> {course.rating}
-                    </span>
-                    <span>{formatCurrency(course.price)}</span>
-                    <span>{course.lesson_count} lessons</span>
-                  </div>
-                  {course.enrolled ? <ProgressBar value={course.progress_percent} /> : null}
-                </div>
-              </button>
-            ))}
-          </div>
-        </aside>
-
-        <section className="learningPanel">
-          <div className="courseHero panel">
-            <div className="courseIntro">
-              <p className="eyebrow">{selectedCourse?.category ?? "Course"}</p>
-              <h2>{selectedCourse?.title ?? "Loading courses..."}</h2>
-              <p>{selectedCourse?.description ?? "Đang chuẩn bị dữ liệu khóa học."}</p>
-              <div className="heroStats">
-                <Metric icon={<Star size={16} />} label="Rating" value={selectedCourse?.rating ?? "-"} />
-                <Metric icon={<GraduationCap size={16} />} label="Students" value={compactNumber(selectedCourse?.students_count ?? 0)} />
-                <Metric icon={<Clock3 size={16} />} label="Duration" value={`${selectedCourse?.duration_minutes ?? 0}m`} />
-                <Metric icon={<Layers3 size={16} />} label="Level" value={selectedCourse?.level ?? "-"} />
-              </div>
-            </div>
-            <div className="enrollBox">
-              <strong>{selectedCourse ? formatCurrency(selectedCourse.price) : "$0"}</strong>
-              <span>{selectedCourse?.instructor.name}</span>
-              <button className="primaryButton" type="button" onClick={handleEnroll} disabled={!isStudent || isBusy || selectedCourse?.enrolled}>
-                {busy === "enrolling" ? <Loader2 className="spin" size={18} /> : <GraduationCap size={18} />}
-                {selectedCourse?.enrolled ? "Enrolled" : "Enroll"}
-              </button>
-            </div>
-          </div>
-
-          <div className="watchGrid">
-            <section className="panel playerPanel">
-              <div className="lessonHeader">
-                <div>
-                  <p className="eyebrow">Now watching</p>
-                  <h2>{selectedLesson?.title ?? "Choose a lesson"}</h2>
-                </div>
-                <button className="secondaryButton fit" type="button" onClick={handleCompleteLesson} disabled={!isStudent || !selectedLesson || isBusy}>
-                  {busy === "progress" ? <Loader2 className="spin" size={18} /> : <CheckCircle2 size={18} />}
-                  Mark complete
-                </button>
-              </div>
-              {selectedLesson ? (
-                <LessonPlayer url={selectedLesson.youtube_url} title={selectedLesson.title} />
-              ) : (
-                <EmptyState title="No lesson selected" description="Pick a lesson from the curriculum." />
-              )}
-            </section>
-
-            <aside className="panel curriculumPanel">
-              <div className="panelHeader compact">
-                <div>
-                  <p className="eyebrow">Curriculum</p>
-                  <h2>{courseLessons.length} lessons</h2>
-                </div>
-                {selectedCourse?.enrolled ? <span className="progressBadge">{selectedCourse.progress_percent}%</span> : <Lock size={18} />}
-              </div>
-              <div className="sectionList">
-                {selectedCourse?.sections.map((section) => (
-                  <div className="sectionBlock" key={section.id}>
-                    <h3>{section.title}</h3>
-                    {section.lessons.map((lesson) => (
-                      <button
-                        className={`lessonItem ${selectedLesson?.id === lesson.id ? "active" : ""}`}
-                        type="button"
-                        key={lesson.id}
-                        onClick={() => setSelectedLesson(lesson)}
-                      >
-                        <PlayCircle size={17} />
-                        <span>{lesson.title}</span>
-                        <small>{lesson.duration_minutes}m</small>
-                      </button>
-                    ))}
-                  </div>
-                ))}
-              </div>
-            </aside>
-          </div>
-        </section>
-
-        <aside className="panel aiPanel">
-          <div className="panelHeader compact">
-            <div>
-              <p className="eyebrow">AI study</p>
-              <h2>Lesson companion</h2>
-            </div>
-            <Brain size={20} />
-          </div>
-
-          <div className="aiActions">
-            <button className="secondaryButton" type="button" onClick={handleSummary} disabled={!selectedLesson || isBusy}>
-              {busy === "summary" ? <Loader2 className="spin" size={18} /> : <Sparkles size={18} />}
-              Summary
-            </button>
-            <button className="secondaryButton" type="button" onClick={() => void handleArtifact("key_concepts")} disabled={!selectedLesson || isBusy}>
-              {busy === "concepts" ? <Loader2 className="spin" size={18} /> : <Brain size={18} />}
-              Concepts
-            </button>
-            <button className="secondaryButton" type="button" onClick={() => void handleArtifact("flashcards")} disabled={!selectedLesson || isBusy}>
-              {busy === "flashcards" ? <Loader2 className="spin" size={18} /> : <BookOpen size={18} />}
-              Flashcards
-            </button>
-          </div>
-
-          <label className="providerBox">
-            <span>AI provider</span>
-            <select value={aiProvider} onChange={(event) => setAiProvider(event.target.value as AIProvider)}>
-              <option value="groq">Groq</option>
-              <option value="openai">OpenAI</option>
-            </select>
-          </label>
-          <p className="modelHint">
-            Model: {aiProvider === "openai" ? health?.openai_model ?? "gpt-5-mini" : health?.groq_model ?? "openai/gpt-oss-20b"}
-          </p>
-
-          <StudyBlock title="Tóm tắt bài học" empty="Nhấn Summary để tạo bản tóm tắt từ transcript.">
-            {summary ? <div className="markdownLike">{summary.content}</div> : null}
-          </StudyBlock>
-
-          <StudyBlock title="Key concepts" empty="Nhấn Concepts để trích xuất thuật ngữ và ý nghĩa.">
-            {concepts ? renderArtifactItems(concepts) : null}
-          </StudyBlock>
-
-          <StudyBlock title="Flashcards" empty="Nhấn Flashcards để tạo thẻ ôn tập.">
-            {flashcards ? renderArtifactItems(flashcards) : null}
-          </StudyBlock>
-
-          {activeUser && activeUser.role !== "student" ? (
-            <div className="rolePanel">
-              <strong>{activeUser?.role === "admin" ? "Admin console" : "Instructor console"}</strong>
-              <p>
-                {activeUser?.role === "admin"
-                  ? "Admin có thể quản lý marketplace trong các bước mở rộng."
-                  : `Bạn đang phụ trách ${activeUserCourses.length} course trong catalog.`}
-              </p>
-            </div>
-          ) : null}
-
-        </aside>
+        <AiPanel
+          user={activeUser}
+          systemStatus={systemStatus}
+          provider={aiProvider}
+          onProviderChange={setAiProvider}
+          summary={summary}
+          concepts={concepts}
+          flashcards={flashcards}
+          running={aiRunning}
+          disabled={!selectedLesson || selectedLesson.locked || isBusy}
+          managedCourseCount={managedCourseCount}
+          onSummary={() => void handleSummary()}
+          onArtifact={(kind) => void handleArtifact(kind)}
+        />
       </section>
     </main>
   );
-}
-
-function StatusPill({
-  label,
-  icon,
-  tone,
-}: {
-  label: string;
-  icon: React.ReactNode;
-  tone: "ok" | "warn";
-}) {
-  return (
-    <span className={`statusPill ${tone}`}>
-      {icon}
-      {label}
-    </span>
-  );
-}
-
-function Metric({ icon, label, value }: { icon: React.ReactNode; label: string; value: string | number }) {
-  return (
-    <div className="metric">
-      {icon}
-      <span>{label}</span>
-      <strong>{value}</strong>
-    </div>
-  );
-}
-
-function ProgressBar({ value }: { value: number }) {
-  return (
-    <div className="progressTrack" aria-label={`Progress ${value}%`}>
-      <span style={{ width: `${Math.min(100, Math.max(0, value))}%` }} />
-    </div>
-  );
-}
-
-function AuthForm({
-  authMode,
-  setAuthMode,
-  authName,
-  setAuthName,
-  authEmail,
-  setAuthEmail,
-  authPassword,
-  setAuthPassword,
-  authRole,
-  setAuthRole,
-  busy,
-  onSubmit,
-}: {
-  authMode: "login" | "register";
-  setAuthMode: (mode: "login" | "register") => void;
-  authName: string;
-  setAuthName: (value: string) => void;
-  authEmail: string;
-  setAuthEmail: (value: string) => void;
-  authPassword: string;
-  setAuthPassword: (value: string) => void;
-  authRole: "student" | "instructor";
-  setAuthRole: (value: "student" | "instructor") => void;
-  busy: BusyState;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
-}) {
-  const isRegistering = authMode === "register";
-
-  return (
-    <form className="authBox authBoxLarge" onSubmit={onSubmit}>
-      <div className="authModeRow">
-        <button
-          className={authMode === "login" ? "active" : ""}
-          type="button"
-          onClick={() => setAuthMode("login")}
-        >
-          <LogIn size={15} />
-          Login
-        </button>
-        <button
-          className={authMode === "register" ? "active" : ""}
-          type="button"
-          onClick={() => setAuthMode("register")}
-        >
-          <UserPlus size={15} />
-          Register
-        </button>
-      </div>
-
-      <div className="authFields authFieldsLarge">
-        {isRegistering ? (
-          <input
-            value={authName}
-            onChange={(event) => setAuthName(event.target.value)}
-            placeholder="Full name"
-            required
-          />
-        ) : null}
-        <input
-          value={authEmail}
-          onChange={(event) => setAuthEmail(event.target.value)}
-          placeholder="Email"
-          type="email"
-          required
-        />
-        <input
-          value={authPassword}
-          onChange={(event) => setAuthPassword(event.target.value)}
-          placeholder="Password"
-          type="password"
-          minLength={8}
-          required
-        />
-        {isRegistering ? (
-          <select
-            value={authRole}
-            onChange={(event) => setAuthRole(event.target.value as "student" | "instructor")}
-            aria-label="Account role"
-          >
-            <option value="student">Student</option>
-            <option value="instructor">Instructor</option>
-          </select>
-        ) : null}
-        <button className="primaryButton small" type="submit" disabled={busy === "auth"}>
-          {busy === "auth" ? <Loader2 className="spin" size={17} /> : isRegistering ? <UserPlus size={17} /> : <LogIn size={17} />}
-          {isRegistering ? "Create account" : "Login"}
-        </button>
-      </div>
-    </form>
-  );
-}
-
-function EmptyState({ title, description }: { title: string; description: string }) {
-  return (
-    <div className="emptyState">
-      <p>{title}</p>
-      <span>{description}</span>
-    </div>
-  );
-}
-
-function StudyBlock({
-  title,
-  empty,
-  children,
-}: {
-  title: string;
-  empty: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <section className="studyBlock">
-      <h3>{title}</h3>
-      {children ? children : <p className="mutedCopy">{empty}</p>}
-    </section>
-  );
-}
-
-function renderArtifactItems(artifact: StudyArtifactRead) {
-  const items = Array.isArray(artifact.content.items) ? artifact.content.items : [];
-  if (!items.length) {
-    return <pre className="jsonBlock">{JSON.stringify(artifact.content, null, 2)}</pre>;
-  }
-
-  return (
-    <div className="artifactList">
-      {items.slice(0, 12).map((item, index) => {
-        const record = item && typeof item === "object" ? (item as Record<string, unknown>) : { value: item };
-        const title = String(record.term ?? record.front ?? record.question ?? record.title ?? `Item ${index + 1}`);
-        const body = record.explanation ?? record.back ?? record.why_it_matters ?? record.value ?? record.answer;
-        return (
-          <article className="artifactItem" key={`${artifact.id}-${index}`}>
-            <strong>{title}</strong>
-            <p>{String(body ?? "")}</p>
-          </article>
-        );
-      })}
-    </div>
-  );
-}
-
-function useDebouncedValue<T>(value: T, delayMs: number): T {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setDebounced(value), delayMs);
-    return () => window.clearTimeout(timer);
-  }, [value, delayMs]);
-  return debounced;
-}
-
-function firstLessonOf(course: CourseDetailRead): LessonRead | null {
-  return course.sections[0]?.lessons[0] ?? null;
-}
-
-function findLesson(course: CourseDetailRead, lessonId?: string): LessonRead | null {
-  if (!lessonId) return null;
-  for (const section of course.sections) {
-    const lesson = section.lessons.find((item) => item.id === lessonId);
-    if (lesson) return lesson;
-  }
-  return null;
-}
-
-function toErrorMessage(exception: unknown): string {
-  return exception instanceof Error ? exception.message : "Unexpected error";
-}
-
-function providerConfigured(health: HealthRead | null, provider: AIProvider): boolean {
-  if (!health) return false;
-  return provider === "openai" ? health.openai_configured : health.groq_configured;
-}
-
-function providerLabel(provider: AIProvider): string {
-  return provider === "openai" ? "OpenAI" : "Groq";
-}
-
-function compactNumber(value: number): string {
-  return new Intl.NumberFormat("en", { notation: "compact" }).format(value);
-}
-
-function formatCurrency(value: number): string {
-  return new Intl.NumberFormat("en", { style: "currency", currency: "USD" }).format(value);
 }

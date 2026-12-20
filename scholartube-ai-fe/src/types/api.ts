@@ -7,6 +7,9 @@ export type UserRole = "student" | "instructor" | "admin";
 export interface HealthRead {
   status: string;
   app_name: string;
+}
+
+export interface SystemStatusRead {
   environment: string;
   database: string;
   ai_provider: AIProvider;
@@ -63,11 +66,11 @@ export interface AuthLoginPayload {
   password: string;
 }
 
+/** Self-registration always creates a student account; admins grant other roles. */
 export interface AuthRegisterPayload {
   name: string;
   email: string;
   password: string;
-  role: "student" | "instructor";
 }
 
 export interface AuthTokenRead {
@@ -91,7 +94,9 @@ export interface LessonRead {
   position: number;
   duration_minutes: number;
   is_preview: boolean;
-  youtube_url: string;
+  /** Null while the lesson is locked for the viewer. */
+  youtube_url: string | null;
+  locked: boolean;
 }
 
 export interface SectionRead {
